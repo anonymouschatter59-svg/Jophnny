@@ -3,26 +3,43 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextChatService = game:GetService("TextChatService")
 
 local player = Players.LocalPlayer
-local GiveTool = ReplicatedStorage:WaitForChild("Events"):WaitForChild("GiveTool")
+local Events = ReplicatedStorage:WaitForChild("Events")
+local GiveTool = Events:WaitForChild("GiveTool")
+local Energy = Events:WaitForChild("Energy")
+local GetArmor = Events:WaitForChild("GetArmor")
 
 local MAX_AMOUNT = 100 -- safety cap
+local INVINCIBLE_INTERVAL = 0.2 -- seconds between each Cookie + Energy pair
 
--- lowercase command name -> exact tool name the server expects
-local ITEMS = {
-	cookie = "Cookie",
-	bloxycola = "BloxyCola",
-	pizza = "Pizza",
-	goldpizza = "GoldPizza",
-	rainbowpizza = "RainbowPizza",
-	chips = "Chips",
-	goldenapple = "GoldenApple",
+local ITEM_LIST = {
+	{ display = "Cookie",        tool = "Cookie" },
+	{ display = "Bloxy Cola",    tool = "BloxyCola" },
+	{ display = "Pizza",         tool = "Pizza" },
+	{ display = "Gold Pizza",    tool = "GoldPizza" },
+	{ display = "Rainbow Pizza", tool = "RainbowPizza" },
+	{ display = "Chips",         tool = "Chips" },
+	{ display = "Golden Apple",  tool = "GoldenApple", single = true },
 }
 
--- tool names that are limited to a single copy
-local SINGLE_ONLY = {
-	GoldenApple = true,
+-- Recommended Loadout: tool name, amount
+local LOADOUT = {
+	{ tool = "Cookie",       amount = 50 },
+	{ tool = "Pizza",        amount = 30 },
+	{ tool = "RainbowPizza", amount = 8 },
 }
 
+local ITEMS = {}
+local SINGLE_ONLY = {}
+for _, item in ipairs(ITEM_LIST) do
+	ITEMS[item.tool:lower()] = item.tool
+	if item.single then
+		SINGLE_ONLY[item.tool] = true
+	end
+end
+
+--------------------------------------------------------------------
+-- Give logic
+--------------------------------------------------------------------
 local function removeExisting(toolName)
 	local backpack = player:FindFirstChildOfClass("Backpack")
 	local character = player.Character
@@ -38,29 +55,75 @@ local function removeExisting(toolName)
 	end
 end
 
-local function handleGive(message)
-	-- Expected: /give <item> [amount]
-	local args = string.split(message, " ")
-	local itemName = args[2] and ITEMS[args[2]:lower()]
-	local amount = tonumber(args[3]) or 1
-
-	if not itemName then
+local function giveItem(toolName, amount)
+	if SINGLE_ONLY[toolName] then
+		removeExisting(toolName)
+		GiveTool:FireServer(toolName)
 		return
 	end
 
-	-- Single-copy items: remove the old one, then give exactly one
-	if SINGLE_ONLY[itemName] then
-		removeExisting(itemName)
-		GiveTool:FireServer(itemName)
-		return
-	end
-
-	amount = math.clamp(math.floor(amount), 1, MAX_AMOUNT)
+	amount = math.clamp(math.floor(amount or 1), 1, MAX_AMOUNT)
 
 	for _ = 1, amount do
-		GiveTool:FireServer(itemName)
+		GiveTool:FireServer(toolName)
 		task.wait(0.05) -- avoids flooding the remote
 	end
+end
+
+local function giveLoadout()
+	-- GetArmor: firesignal(Event.OnClientEvent)
+	-- firesignal only exists in some script executors, so guard it
+	if typeof(firesignal) == "function" then
+		local ok, err = pcall(firesignal, GetArmor.OnClientEvent)
+		if not ok then
+			warn("GetArmor firesignal failed: " .. tostring(err))
+		end
+	else
+		warn("firesignal isn't available here, so GetArmor was skipped.")
+	end
+
+	for _, entry in ipairs(LOADOUT) do
+		giveItem(entry.tool, entry.amount)
+	end
+end
+
+--------------------------------------------------------------------
+-- Invincible: every 0.2s -> GiveTool("Cookie") + Energy(15, "Cookie")
+--------------------------------------------------------------------
+local invincible = false
+local invincibleButton -- assigned when the GUI is built below
+
+local OFF_COLOR = Color3.fromRGB(46, 160, 90)
+local ON_COLOR = Color3.fromRGB(200, 60, 60)
+
+local function updateInvincibleButton()
+	if not invincibleButton then
+		return
+	end
+	invincibleButton.Text = invincible and "Invincible: ON" or "Invincible"
+	invincibleButton.BackgroundColor3 = invincible and ON_COLOR or OFF_COLOR
+end
+
+task.spawn(function()
+	while true do
+		if invincible then
+			GiveTool:FireServer("Cookie")
+			Energy:FireServer(15, "Cookie")
+		end
+		task.wait(INVINCIBLE_INTERVAL)
+	end
+end)
+
+--------------------------------------------------------------------
+-- Chat commands
+--------------------------------------------------------------------
+local function handleGive(message)
+	local args = string.split(message, " ")
+	local toolName = args[2] and ITEMS[args[2]:lower()]
+	if not toolName then
+		return
+	end
+	giveItem(toolName, tonumber(args[3]) or 1)
 end
 
 if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
@@ -73,10 +136,150 @@ if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 		handleGive(unfilteredText)
 	end)
 else
-	-- Legacy chat fallback
 	player.Chatted:Connect(function(message)
 		if message:lower():sub(1, 5) == "/give" then
 			handleGive(message)
 		end
+	end)
+end
+
+--------------------------------------------------------------------
+-- Top-right buttons
+--------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "GiveButtons"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local holder = Instance.new("Frame")
+holder.AnchorPoint = Vector2.new(1, 0)
+holder.Position = UDim2.new(1, -10, 0, 10) -- top right
+holder.Size = UDim2.fromOffset(204, 0)
+holder.AutomaticSize = Enum.AutomaticSize.Y
+holder.BackgroundTransparency = 1
+holder.Parent = gui
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = holder
+
+-- Invincible toggle
+invincibleButton = Instance.new("TextButton")
+invincibleButton.Name = "InvincibleToggle"
+invincibleButton.LayoutOrder = 0
+invincibleButton.Size = UDim2.new(1, 0, 0, 38)
+invincibleButton.Font = Enum.Font.GothamBold
+invincibleButton.TextSize = 15
+invincibleButton.TextColor3 = Color3.new(1, 1, 1)
+invincibleButton.Parent = holder
+Instance.new("UICorner", invincibleButton).CornerRadius = UDim.new(0, 8)
+updateInvincibleButton()
+
+invincibleButton.Activated:Connect(function()
+	invincible = not invincible
+	updateInvincibleButton()
+end)
+
+-- Recommended Loadout button
+local loadoutButton = Instance.new("TextButton")
+loadoutButton.Name = "RecommendedLoadout"
+loadoutButton.LayoutOrder = 1
+loadoutButton.Size = UDim2.new(1, 0, 0, 38)
+loadoutButton.BackgroundColor3 = Color3.fromRGB(150, 90, 220)
+loadoutButton.Text = "Recommended Loadout"
+loadoutButton.Font = Enum.Font.GothamBold
+loadoutButton.TextSize = 14
+loadoutButton.TextColor3 = Color3.new(1, 1, 1)
+loadoutButton.Parent = holder
+Instance.new("UICorner", loadoutButton).CornerRadius = UDim.new(0, 8)
+
+local loadoutBusy = false
+loadoutButton.Activated:Connect(function()
+	if loadoutBusy then
+		return
+	end
+	loadoutBusy = true
+	loadoutButton.Text = "Giving..."
+
+	giveLoadout()
+
+	loadoutButton.Text = "Recommended Loadout"
+	loadoutBusy = false
+end)
+
+-- Item rows
+for index, item in ipairs(ITEM_LIST) do
+	local row = Instance.new("Frame")
+	row.LayoutOrder = index + 1
+	row.Size = UDim2.new(1, 0, 0, 38)
+	row.BackgroundTransparency = 1
+	row.Parent = holder
+
+	local button = Instance.new("TextButton")
+	button.Size = UDim2.new(1, -72, 1, 0)
+	button.BackgroundColor3 = Color3.fromRGB(60, 120, 220)
+	button.Text = item.display
+	button.Font = Enum.Font.GothamMedium
+	button.TextSize = 15
+	button.TextColor3 = Color3.new(1, 1, 1)
+	button.Parent = row
+	Instance.new("UICorner", button).CornerRadius = UDim.new(0, 8)
+
+	local amountBox
+	if item.single then
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(0, 66, 1, 0)
+		label.Position = UDim2.new(1, -66, 0, 0)
+		label.BackgroundColor3 = Color3.fromRGB(45, 45, 54)
+		label.Text = "x1 only"
+		label.Font = Enum.Font.Gotham
+		label.TextSize = 13
+		label.TextColor3 = Color3.fromRGB(170, 170, 180)
+		label.Parent = row
+		Instance.new("UICorner", label).CornerRadius = UDim.new(0, 8)
+	else
+		amountBox = Instance.new("TextBox")
+		amountBox.Size = UDim2.new(0, 66, 1, 0)
+		amountBox.Position = UDim2.new(1, -66, 0, 0)
+		amountBox.BackgroundColor3 = Color3.fromRGB(45, 45, 54)
+		amountBox.Text = "1"
+		amountBox.PlaceholderText = "1-" .. MAX_AMOUNT
+		amountBox.ClearTextOnFocus = false
+		amountBox.Font = Enum.Font.Gotham
+		amountBox.TextSize = 15
+		amountBox.TextColor3 = Color3.new(1, 1, 1)
+		amountBox.PlaceholderColor3 = Color3.fromRGB(120, 120, 130)
+		amountBox.Parent = row
+		Instance.new("UICorner", amountBox).CornerRadius = UDim.new(0, 8)
+
+		amountBox:GetPropertyChangedSignal("Text"):Connect(function()
+			local cleaned = amountBox.Text:gsub("%D", ""):sub(1, 3)
+			if cleaned ~= amountBox.Text then
+				amountBox.Text = cleaned
+			end
+		end)
+
+		amountBox.FocusLost:Connect(function()
+			local n = tonumber(amountBox.Text) or 1
+			amountBox.Text = tostring(math.clamp(n, 1, MAX_AMOUNT))
+		end)
+	end
+
+	local busy = false
+	button.Activated:Connect(function()
+		if busy then
+			return
+		end
+		busy = true
+
+		local amount = 1
+		if amountBox then
+			amount = math.clamp(tonumber(amountBox.Text) or 1, 1, MAX_AMOUNT)
+			amountBox.Text = tostring(amount)
+		end
+
+		giveItem(item.tool, amount)
+		busy = false
 	end)
 end

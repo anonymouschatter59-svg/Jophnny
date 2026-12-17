@@ -1,8 +1,64 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextChatService = game:GetService("TextChatService")
+local TweenService = game:GetService("TweenService")
+local ContentProvider = game:GetService("ContentProvider")
 
 local player = Players.LocalPlayer
+
+--------------------------------------------------------------------
+-- Intro image: covers the whole screen for 1 second, then fades out
+--------------------------------------------------------------------
+local IMAGE_ID = 75210850753505
+local HOLD_TIME = 1   -- seconds fully visible
+local FADE_TIME = 0.5 -- seconds to fade out
+
+-- true  = rbxthumb link (works for Decals and Images)
+-- false = rbxassetid link (Images only)
+local USE_THUMBNAIL = true
+
+task.spawn(function()
+	local imageUrl
+	if USE_THUMBNAIL then
+		imageUrl = "rbxthumb://type=Asset&id=" .. IMAGE_ID .. "&w=420&h=420"
+	else
+		imageUrl = "rbxassetid://" .. IMAGE_ID
+	end
+
+	local introGui = Instance.new("ScreenGui")
+	introGui.Name = "IntroImage"
+	introGui.ResetOnSpawn = false
+	introGui.IgnoreGuiInset = true -- covers the top bar too
+	introGui.DisplayOrder = 100
+	introGui.Parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+
+	local image = Instance.new("ImageLabel")
+	image.Size = UDim2.fromScale(1, 1) -- whole screen
+	image.BackgroundTransparency = 1
+	image.ScaleType = Enum.ScaleType.Crop
+	image.Image = imageUrl
+	image.Parent = introGui
+
+	-- Wait for it to load so the 1 second timer starts when it's visible
+	pcall(function()
+		ContentProvider:PreloadAsync({ image })
+	end)
+
+	task.wait(HOLD_TIME)
+
+	local tween = TweenService:Create(
+		image,
+		TweenInfo.new(FADE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ ImageTransparency = 1 }
+	)
+	tween:Play()
+	tween.Completed:Wait()
+	introGui:Destroy()
+end)
+
+--------------------------------------------------------------------
+-- Setup
+--------------------------------------------------------------------
 local Events = ReplicatedStorage:WaitForChild("Events")
 local GiveTool = Events:WaitForChild("GiveTool")
 local Energy = Events:WaitForChild("Energy")
@@ -71,7 +127,6 @@ local function giveItem(toolName, amount)
 end
 
 local function giveLoadout()
-	-- GetArmor: firesignal(Event.OnClientEvent)
 	-- firesignal only exists in some script executors, so guard it
 	if typeof(firesignal) == "function" then
 		local ok, err = pcall(firesignal, GetArmor.OnClientEvent)
@@ -149,7 +204,7 @@ end
 local gui = Instance.new("ScreenGui")
 gui.Name = "GiveButtons"
 gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.Parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
 
 local holder = Instance.new("Frame")
 holder.AnchorPoint = Vector2.new(1, 0)
